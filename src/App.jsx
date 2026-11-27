@@ -6,6 +6,7 @@ import ItemHistory from './components/ItemHistory';
 import ManageItems from './components/ManageItems';
 import Search from './components/Search';
 import { neonClient } from './neonClient';
+import { formatNumberOrInteger, formatCurrency } from './utils/formatters';
 import { Sun, Moon, LayoutGrid, PlusCircle, Package, ReceiptText, MapPin, Edit2, X, Calendar, Trash2 } from 'lucide-react';
 
 function App() {
@@ -142,13 +143,13 @@ function App() {
         ? (item.quantity % 1 === 0 ? Math.round(item.quantity) : item.quantity) 
         : '',
       pricePerUnit: (item.price_per_unit !== undefined && item.price_per_unit !== null && parseFloat(item.price_per_unit) > 0)
-        ? parseFloat(item.price_per_unit).toFixed(1)
+        ? formatNumberOrInteger(item.price_per_unit)
         : ((item.unit_price !== undefined && item.unit_price !== null && parseFloat(item.unit_price) > 0)
-          ? parseFloat(item.unit_price).toFixed(1)
-          : ((parseFloat(item.pricePerUnit) > 0) ? String(item.pricePerUnit) : '')),
+          ? formatNumberOrInteger(item.unit_price)
+          : ((parseFloat(item.pricePerUnit) > 0) ? formatNumberOrInteger(item.pricePerUnit) : '')),
       totalAmount: (item.total_amount !== undefined && item.total_amount !== null && parseFloat(item.total_amount) > 0)
-        ? parseFloat(item.total_amount).toFixed(1)
-        : ((parseFloat(item.totalAmount) > 0) ? String(item.totalAmount) : ''),
+        ? formatNumberOrInteger(item.total_amount)
+        : ((parseFloat(item.totalAmount) > 0) ? formatNumberOrInteger(item.totalAmount) : ''),
       hasDescription: !!item.description,
       description: item.description || ''
     }));
@@ -244,24 +245,130 @@ function App() {
     setActiveTab('history');
   };
 
-  const handleOpenReceiptFromHistory = (historyItem) => {
-    const receiptItems = purchases.filter(p => {
-      if (historyItem.receiptId && p.receipt_id) {
-        return p.receipt_id === historyItem.receiptId;
+  const handleOpenReceiptFromHistory = async (historyItem) => {
+    if (!historyItem) return;
+    if (historyItem.items && Array.isArray(historyItem.items) && historyItem.items.length > 0) {
+      setSelectedReceipt(historyItem);
+      return;
+    }
+
+    const normId = (id) => (id !== undefined && id !== null ? String(id).trim() : '');
+    const normSource = (s) => (s ? String(s).trim().toLowerCase() : '');
+    const normDate = (d) => {
+      if (!d) return '';
+      const s = String(d).trim().split('T')[0].split(' ')[0];
+      if (s.includes('/')) {
+        const parts = s.split('/');
+        if (parts.length === 3 && parts[2].length === 4) {
+          return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+        }
       }
-      return p.purchase_date === historyItem.date && p.source === historyItem.source;
-    });
+      return s;
+    };
+
+    const targetReceiptId = normId(historyItem.receiptId || historyItem.receipt_id || historyItem.invoice_number);
+    const targetDate = normDate(historyItem.rawDate || historyItem.purchase_date || historyItem.date);
+    const targetSource = normSource(historyItem.source || historyItem.source_name);
+
+    let receiptItems = [];
+
+    // 1. Priority: match by receiptId / invoice_number
+    if (targetReceiptId) {
+      receiptItems = purchases.filter(p => normId(p.receipt_id || p.invoice_number) === targetReceiptId);
+    }
+
+    // 2. Priority: match by item purchase ID if available
+    if (receiptItems.length === 0 && historyItem.id) {
+      const matchedPurchase = purchases.find(p => normId(p.id) === normId(historyItem.id));
+      if (matchedPurchase) {
+        const pReceiptId = normId(matchedPurchase.receipt_id || matchedPurchase.invoice_number);
+        if (pReceiptId) {
+          receiptItems = purchases.filter(p => normId(p.receipt_id || p.invoice_number) === pReceiptId);
+        } else {
+          const pDate = normDate(matchedPurchase.purchase_date);
+          const pSrc = normSource(matchedPurchase.source || matchedPurchase.source_name);
+          receiptItems = purchases.filter(p => normDate(p.purchase_date) === pDate && normSource(p.source || p.source_name) === pSrc);
+        }
+      }
+    }
+
+    // 3. Priority: match by normalized date and source
+    if (receiptItems.length === 0 && targetDate && targetSource) {
+      receiptItems = purchases.filter(p => 
+        normDate(p.purchase_date) === targetDate && 
+        normSource(p.source || p.source_name) === targetSource
+      );
+    }
+
+    // 4. Priority: direct Neon database query fallback if not in current local state
+    if (receiptItems.length === 0 && (targetReceiptId || historyItem.id)) {
+      try {
+        let query = neonClient.from('purchases').select('*, item_list (name, category, size_unit, size_qty, qr_id)');
+        if (targetReceiptId) {
+          query = query.or(`invoice_number.eq.${targetReceiptId},receipt_id.eq.${targetReceiptId}`);
+        } else if (historyItem.id) {
+          query = query.eq('id', historyItem.id);
+        }
+        const { data: dbData } = await query;
+        if (dbData && dbData.length > 0) {
+          receiptItems = dbData.map(p => {
+            const itemObj = p.item_list || {};
+            const sizeQty = itemObj.size_qty !== undefined && itemObj.size_qty !== null ? itemObj.size_qty : itemObj.size_value;
+            return {
+              ...p,
+              source: p.source_name || p.source,
+              receipt_id: p.invoice_number || p.receipt_id,
+              price_per_unit: p.unit_price !== undefined ? p.unit_price : p.price_per_unit,
+              item_name: itemObj.name || p.item_name,
+              category: itemObj.category || p.category,
+              size_value: sizeQty,
+              size_qty: sizeQty,
+              size_unit: itemObj.size_unit,
+              qr_id: itemObj.qr_id
+            };
+          });
+        }
+      } catch (err) {
+        console.error('Failed to query invoice items from database:', err);
+      }
+    }
 
     if (receiptItems.length > 0) {
       const receiptObj = {
-        receiptId: receiptItems[0].receipt_id,
-        date: receiptItems[0].purchase_date,
-        source: receiptItems[0].source,
+        receiptId: receiptItems[0].receipt_id || receiptItems[0].invoice_number || targetReceiptId || null,
+        date: receiptItems[0].purchase_date || targetDate,
+        source: receiptItems[0].source || historyItem.source || 'General',
         items: receiptItems,
         total: receiptItems.reduce((sum, p) => sum + parseFloat(p.total_amount || 0), 0)
       };
       setSelectedReceipt(receiptObj);
+    } else if (historyItem) {
+      // Guaranteed fallback: display single item invoice modal
+      setSelectedReceipt({
+        receiptId: targetReceiptId || null,
+        date: targetDate || new Date().toISOString(),
+        source: historyItem.source || 'General',
+        items: [{
+          item_name: historyItem.item_name || historyItem.name || 'Item',
+          category: historyItem.category || 'General',
+          quantity: historyItem.quantity,
+          size_unit: historyItem.size_unit || historyItem.sizeUnit,
+          size_value: historyItem.size_value || historyItem.sizeValue,
+          price_per_unit: historyItem.price || historyItem.price_per_unit || historyItem.unit_price,
+          total_amount: historyItem.totalAmount || historyItem.total_amount
+        }],
+        total: parseFloat(historyItem.totalAmount || historyItem.total_amount || 0)
+      });
     }
+  };
+
+  const handleOpenReceipt = (receiptOrHistory) => {
+    if (!receiptOrHistory) return;
+    if (receiptOrHistory.items && Array.isArray(receiptOrHistory.items) && receiptOrHistory.items.length > 0) {
+      setSelectedReceipt(receiptOrHistory);
+      return;
+    }
+    handleOpenReceiptFromHistory(receiptOrHistory);
   };
 
   // Handle ESC key to close selected receipt modal
@@ -335,7 +442,7 @@ function App() {
               purchases={purchases}
               onPurchaseClick={handleItemClick}
               onEditReceipt={handleEditReceipt}
-              onReceiptClick={setSelectedReceipt}
+              onReceiptClick={handleOpenReceipt}
               onDeleteReceipt={handleDeleteReceipt}
               resetTrigger={dashboardResetTrigger}
             />
@@ -360,7 +467,7 @@ function App() {
             onPurchaseClick={handleItemClick}
             purchases={purchases}
             onEditReceipt={handleEditReceipt}
-            onReceiptClick={setSelectedReceipt}
+            onReceiptClick={handleOpenReceipt}
             onDeleteReceipt={handleDeleteReceipt}
           />
         )}
@@ -375,7 +482,7 @@ function App() {
               ← Back to Dashboard
             </button>
             {selectedItem ? (
-              <ItemHistory item={selectedItem} onReceiptClick={handleOpenReceiptFromHistory} />
+              <ItemHistory item={selectedItem} onReceiptClick={handleOpenReceipt} />
             ) : (
               <p>Please select an item from the dashboard to view its history.</p>
             )}
@@ -483,11 +590,14 @@ function App() {
                     };
 
                     // Format Unit: <size unit> if size exists, otherwise unit
-                    let unitText = cleanUnitString(item.default_unit || item.unit);
-                    if (item.size_value && item.size_unit) {
-                      unitText = `${item.size_value} ${cleanUnitString(item.size_unit)}`;
-                    } else if (item.size_unit) {
-                      unitText = cleanUnitString(item.size_unit);
+                    const cleanUnit = cleanUnitString(item.size_unit || item.default_unit || item.unit);
+                    const isCompactUnit = /^(g|kg|l|ml)$/i.test(cleanUnit);
+                    let unitText = cleanUnit;
+                    const sizeVal = item.size_value !== undefined && item.size_value !== null && item.size_value !== '' 
+                      ? item.size_value 
+                      : (item.size_qty !== undefined && item.size_qty !== null ? item.size_qty : '');
+                    if (sizeVal && cleanUnit) {
+                      unitText = isCompactUnit ? `${sizeVal}${cleanUnit}` : `${sizeVal} ${cleanUnit}`;
                     }
 
                     return (
@@ -510,12 +620,12 @@ function App() {
                         </td>
                         <td className="col-price">
                           {parseFloat(item.price_per_unit || item.unit_price || 0) > 0
-                            ? `₹${parseFloat(item.price_per_unit || item.unit_price || 0).toFixed(1)}`
+                            ? `₹${formatCurrency(item.price_per_unit || item.unit_price)}`
                             : ''}
                         </td>
                         <td className="col-total">
                           {parseFloat(item.total_amount || 0) > 0
-                            ? `₹${parseFloat(item.total_amount || 0).toFixed(1)}`
+                            ? `₹${formatCurrency(item.total_amount)}`
                             : ''}
                         </td>
                       </tr>
@@ -529,7 +639,7 @@ function App() {
             <div className="flex-between modal-total-footer">
               <span style={{ fontWeight: 'bold', fontSize: '1.1rem', color: 'var(--text-main)' }}>Grand Total</span>
               <span className="modal-grand-total-val">
-                ₹{selectedReceipt.total.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                ₹{formatCurrency(selectedReceipt.total)}
               </span>
             </div>
           </div>

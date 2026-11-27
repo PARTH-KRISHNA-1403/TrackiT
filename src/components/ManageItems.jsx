@@ -236,15 +236,36 @@ export default function ManageItems({ resetTrigger }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
+      const cleanName = formData.name.trim();
+      if (!cleanName) {
+        alert('Please enter an item name.');
+        return;
+      }
+
+      const normUnit = normalizeUnit(formData.sizeUnit);
+      const sizeQty = formData.sizeValue ? parseFloat(formData.sizeValue) : null;
+
+      // Check if duplicate already exists
+      const existing = items.find(i => 
+        i.name.trim().toLowerCase() === cleanName.toLowerCase() &&
+        (sizeQty === null ? (!i.size_qty && !i.size_value) : (parseFloat(i.size_qty || i.size_value) === sizeQty)) &&
+        (normUnit ? normalizeUnit(i.size_unit) === normUnit : !i.size_unit)
+      );
+
+      if (existing) {
+        alert(`An item named "${cleanName}" with size ${sizeQty || ''} ${normUnit || ''} already exists!`);
+        return;
+      }
+
       const { error } = await neonClient.from('item_list').insert([{
-        name: formData.name,
-        category: formData.category,
-        size_qty: formData.sizeValue ? parseFloat(formData.sizeValue) : null,
-        size_unit: formData.sizeUnit || null
+        name: cleanName,
+        category: formData.category.trim() || 'General',
+        size_qty: sizeQty,
+        size_unit: normUnit || null
       }]);
 
       if (!error) {
-        setFormData({ name: '', category: '', sizeValue: '', sizeUnit: 'unit' });
+        setFormData({ name: '', category: '', sizeValue: '', sizeUnit: 'Pc.' });
         fetchItems();
         fetchCategories();
       } else {

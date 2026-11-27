@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { PlusCircle, Trash2, RotateCcw } from 'lucide-react';
 import { neonClient } from '../neonClient';
+import { formatNumberOrInteger } from '../utils/formatters';
 
 export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId, setEditingReceiptId, onCancelEdit }) {
   const { source, purchaseDate, amountTaken, items } = draft;
@@ -51,6 +52,18 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
     fetchItemsAndCategories();
   }, []);
 
+  const normalizeUnit = (u) => {
+    if (!u) return '';
+    const s = String(u).trim();
+    const lower = s.toLowerCase();
+    if (lower === 'kg') return 'kg';
+    if (lower === 'g') return 'g';
+    if (lower === 'l') return 'L';
+    if (lower === 'ml') return 'ml';
+    if (lower.startsWith('pc') || lower.startsWith('unit') || lower.startsWith('piece')) return 'Pc.';
+    return s;
+  };
+
   const handleItemChange = (id, field, value) => {
     setItems(items.map(item => {
       if (item.id === id) {
@@ -77,9 +90,12 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           });
 
           if (matchedItem) {
+            updatedItem.selectedItemId = matchedItem.id;
             updatedItem.category = matchedItem.category;
             updatedItem.sizeValue = matchedItem.size_value !== undefined && matchedItem.size_value !== null ? String(matchedItem.size_value) : '';
-            updatedItem.sizeUnit = matchedItem.size_unit || matchedItem.default_unit || '';
+            updatedItem.sizeUnit = normalizeUnit(matchedItem.size_unit || matchedItem.default_unit || '');
+          } else {
+            updatedItem.selectedItemId = null;
           }
         }
 
@@ -87,7 +103,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           const qty = parseFloat(value) || 0;
           const price = parseFloat(updatedItem.pricePerUnit) || 0;
           if (qty > 0 && price > 0) {
-            updatedItem.totalAmount = (qty * price).toFixed(1);
+            updatedItem.totalAmount = formatNumberOrInteger(qty * price);
           }
         } else if (field === 'pricePerUnit') {
           const qty = parseFloat(updatedItem.quantity) || 0;
@@ -95,7 +111,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           if (value === '' || price === 0) {
             updatedItem.totalAmount = '';
           } else if (qty > 0 && price > 0) {
-            updatedItem.totalAmount = (qty * price).toFixed(1);
+            updatedItem.totalAmount = formatNumberOrInteger(qty * price);
           }
         } else if (field === 'totalAmount') {
           const qty = parseFloat(updatedItem.quantity) || 0;
@@ -103,7 +119,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           if (value === '' || total === 0) {
             updatedItem.pricePerUnit = '';
           } else if (qty > 0 && total > 0) {
-            updatedItem.pricePerUnit = (total / qty).toFixed(1);
+            updatedItem.pricePerUnit = formatNumberOrInteger(total / qty);
           }
         }
 
@@ -124,8 +140,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           if (val === 0 && (field === 'pricePerUnit' || field === 'totalAmount')) {
             return { ...item, [field]: '' };
           }
-          const formattedVal = Number.isInteger(val) ? String(val) : String(parseFloat(val.toFixed(1)));
-          return { ...item, [field]: formattedVal };
+          return { ...item, [field]: formatNumberOrInteger(val) };
         }
       }
       return item;
@@ -169,10 +184,11 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
       if (it.id === id) {
         return {
           ...it,
+          selectedItemId: item.id,
           itemName: item.name,
           category: item.category,
           sizeValue: item.size_value !== undefined && item.size_value !== null ? String(item.size_value) : '',
-          sizeUnit: item.size_unit || item.default_unit || ''
+          sizeUnit: normalizeUnit(item.size_unit || item.default_unit || '')
         };
       }
       return it;
@@ -257,7 +273,8 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
   };
 
   const calculateGrandTotal = () => {
-    return items.reduce((sum, item) => sum + (parseFloat(item.totalAmount) || 0), 0).toFixed(1);
+    const total = items.reduce((sum, item) => sum + (parseFloat(item.totalAmount) || 0), 0);
+    return formatNumberOrInteger(total);
   };
 
   const generateReceiptId = () => {
@@ -292,31 +309,47 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
       const itemInserts = validItems.map(async (item) => {
         const cleanName = item.itemName.replace(/\s*\([^)]*\)\s*$/, '').trim();
         const querySizeVal = item.sizeValue ? parseFloat(item.sizeValue) : null;
-        const querySizeUnit = item.sizeUnit || null;
+        const querySizeUnit = normalizeUnit(item.sizeUnit) || null;
 
-        let query = neonClient
-          .from('item_list')
-          .select('id')
-          .eq('name', cleanName);
+        let itemId = item.selectedItemId || null;
 
-        if (querySizeVal !== null) {
-          query = query.eq('size_qty', querySizeVal);
-        } else {
-          query = query.is('size_qty', null);
+        // 1. If no selectedItemId, find match in local savedItems state first
+        if (!itemId) {
+          const localMatch = savedItems.find(i => 
+            i.name.trim().toLowerCase() === cleanName.toLowerCase() &&
+            (querySizeVal === null ? !i.size_value : parseFloat(i.size_value) === querySizeVal) &&
+            (querySizeUnit === null ? !i.size_unit : normalizeUnit(i.size_unit) === querySizeUnit)
+          );
+
+          if (localMatch) {
+            itemId = localMatch.id;
+          } else {
+            // Check if only one item with that name exists in savedItems
+            const nameMatches = savedItems.filter(i => i.name.trim().toLowerCase() === cleanName.toLowerCase());
+            if (nameMatches.length > 0) {
+              itemId = nameMatches[0].id;
+            }
+          }
         }
 
-        if (querySizeUnit !== null) {
-          query = query.eq('size_unit', querySizeUnit);
-        } else {
-          query = query.is('size_unit', null);
+        // 2. If still no itemId, query item_list table in Neon
+        if (!itemId) {
+          const { data: dbMatches } = await neonClient
+            .from('item_list')
+            .select('id, name, size_qty, size_unit')
+            .ilike('name', cleanName);
+
+          if (dbMatches && dbMatches.length > 0) {
+            const exactOrSame = dbMatches.find(d => 
+              (querySizeVal === null ? !d.size_qty : parseFloat(d.size_qty) === querySizeVal) &&
+              (querySizeUnit === null ? !d.size_unit : normalizeUnit(d.size_unit) === querySizeUnit)
+            ) || dbMatches[0];
+            itemId = exactOrSame.id;
+          }
         }
 
-        let { data: existingItems } = await query;
-
-        let itemId;
-        if (existingItems && existingItems.length > 0) {
-          itemId = existingItems[0].id;
-        } else {
+        // 3. Only insert a brand new item if it truly does not exist in item_list!
+        if (!itemId) {
           const { data: newItem, error: insertError } = await neonClient
             .from('item_list')
             .insert([{
@@ -332,24 +365,12 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
           if (newItem && newItem.length > 0) {
             itemId = newItem[0].id;
           } else {
-            let fallbackQuery = neonClient
+            const { data: fallbackItem } = await neonClient
               .from('item_list')
               .select('id')
-              .eq('name', cleanName);
+              .ilike('name', cleanName)
+              .limit(1);
 
-            if (querySizeVal !== null) {
-              fallbackQuery = fallbackQuery.eq('size_qty', querySizeVal);
-            } else {
-              fallbackQuery = fallbackQuery.is('size_qty', null);
-            }
-
-            if (querySizeUnit !== null) {
-              fallbackQuery = fallbackQuery.eq('size_unit', querySizeUnit);
-            } else {
-              fallbackQuery = fallbackQuery.is('size_unit', null);
-            }
-
-            const { data: fallbackItem } = await fallbackQuery.limit(1);
             if (fallbackItem && fallbackItem.length > 0) {
               itemId = fallbackItem[0].id;
             } else {
@@ -601,7 +622,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
                     <input
                       ref={el => qtyInputRefs.current[item.id] = el}
                       type="number"
-                      step="1"
+                      step="any"
                       placeholder="0"
                       value={item.quantity}
                       onChange={e => handleItemChange(item.id, 'quantity', e.target.value)}
@@ -610,12 +631,12 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
                     />
                   </td>
                   <td>
-                    <input type="number" step="1" placeholder="0" value={item.pricePerUnit} onChange={e => handleItemChange(item.id, 'pricePerUnit', e.target.value)} onBlur={() => handleBlur(item.id, 'pricePerUnit')} style={{ textAlign: 'center' }} />
+                    <input type="number" step="any" placeholder="0" value={item.pricePerUnit} onChange={e => handleItemChange(item.id, 'pricePerUnit', e.target.value)} onBlur={() => handleBlur(item.id, 'pricePerUnit')} style={{ textAlign: 'center' }} />
                   </td>
                   <td>
                     <input
                       type="number"
-                      step="1"
+                      step="any"
                       placeholder="0"
                       value={item.totalAmount}
                       onChange={e => handleItemChange(item.id, 'totalAmount', e.target.value)}
@@ -665,13 +686,14 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
               <label style={{ fontSize: '0.8rem' }}>Amount taken with me</label>
               <input
                 type="number"
-                placeholder="₹ 0.0"
+                step="any"
+                placeholder="₹ 0"
                 value={amountTaken}
                 onChange={e => setAmountTaken(e.target.value)}
                 onBlur={() => {
                   const val = parseFloat(amountTaken);
                   if (!isNaN(val)) {
-                    setAmountTaken(val.toFixed(1));
+                    setAmountTaken(formatNumberOrInteger(val));
                   }
                 }}
                 style={{ background: 'rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}
@@ -685,7 +707,7 @@ export default function AddPurchase({ onAdded, draft, setDraft, editingReceiptId
                   fontSize: '1.2rem',
                   color: (parseFloat(amountTaken) - parseFloat(calculateGrandTotal())) < 0 ? '#ef4444' : undefined
                 }}>
-                  ₹{(parseFloat(amountTaken) - parseFloat(calculateGrandTotal())).toFixed(1)}
+                  ₹{formatNumberOrInteger(parseFloat(amountTaken) - parseFloat(calculateGrandTotal()))}
                 </span>
               </div>
             )}

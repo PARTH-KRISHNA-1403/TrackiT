@@ -1,18 +1,65 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import { runDbQuery } from './api/db.js'
+
+function localApiDbPlugin(env) {
+  const attachMiddleware = (middlewares) => {
+    middlewares.use('/api/db', async (req, res) => {
+      if (req.method !== 'POST') {
+        res.statusCode = 405
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ data: null, error: { message: 'Method not allowed' } }))
+        return
+      }
+
+      try {
+        // Ensure server-side env vars from .env.local are available during local dev
+        for (const key of ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'VITE_NEON_DATABASE_URL', 'POSTGRES_URL']) {
+          if (!process.env[key] && env[key]) {
+            process.env[key] = env[key]
+          }
+        }
+
+        const chunks = []
+        for await (const chunk of req) {
+          chunks.push(chunk)
+        }
+        const rawBody = Buffer.concat(chunks).toString('utf8')
+        const payload = rawBody ? JSON.parse(rawBody) : {}
+        const result = await runDbQuery(payload)
+
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(result))
+      } catch (err) {
+        console.error('Local API DB Error:', err)
+        res.statusCode = 500
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ data: null, error: { message: err?.message || 'Database query failed' } }))
+      }
+    })
+  }
+
+  return {
+    name: 'local-api-db',
+    configureServer(server) {
+      attachMiddleware(server.middlewares)
+    },
+    configurePreviewServer(server) {
+      attachMiddleware(server.middlewares)
+    }
+  }
+}
 
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const dbUrl = env.VITE_NEON_DATABASE_URL || env.DATABASE_URL || env.DATABASE_URL_UNPOOLED || ''
 
   return {
-    define: {
-      'import.meta.env.VITE_NEON_DATABASE_URL': JSON.stringify(dbUrl)
-    },
     plugins: [
       react(),
+      localApiDbPlugin(env),
       VitePWA({
         registerType: 'autoUpdate',
         manifest: {
@@ -38,4 +85,3 @@ export default defineConfig(({ mode }) => {
     base: process.env.VITE_BASE_PATH || "/"
   }
 })
-

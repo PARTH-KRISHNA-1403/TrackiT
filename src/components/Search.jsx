@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Search as SearchIcon, MapPin, ReceiptText, ChevronRight } from 'lucide-react';
+import { formatCurrency } from '../utils/formatters';
 
 export default function Search({ onPurchaseClick, purchases, onEditReceipt, onReceiptClick, onDeleteReceipt }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -100,7 +101,7 @@ export default function Search({ onPurchaseClick, purchases, onEditReceipt, onRe
                     {item.item_name}
                     {(item.size_value || item.size_unit) && (
                       <span style={{ fontSize: '0.85rem', color: 'var(--secondary)', marginLeft: '8px' }}>
-                        ({item.size_value} {item.size_unit})
+                        ({item.size_value ? `${item.size_value}${/^(g|kg|l|ml)$/i.test(item.size_unit) ? '' : ' '}` : ''}{item.size_unit})
                       </span>
                     )}
                   </div>
@@ -135,7 +136,7 @@ export default function Search({ onPurchaseClick, purchases, onEditReceipt, onRe
                       <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>{r.items.length} items</div>
                     </div>
                     <div style={{ textAlign: 'right', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{ fontWeight: 'bold' }}>₹{r.total.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}</div>
+                      <div style={{ fontWeight: 'bold' }}>₹{formatCurrency(r.total)}</div>
                     </div>
                   </div>
                 ))

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Search, MapPin, X, Pencil, LineChart as ChartIcon, Calendar, Barcode, ChevronRight, ReceiptText } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { neonClient } from '../neonClient';
+import { formatCurrency } from '../utils/formatters';
 
 export default function Dashboard({ stats, purchases, onPurchaseClick, onEditReceipt, onReceiptClick, onDeleteReceipt, resetTrigger }) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -47,20 +48,28 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
     if (selectedHistoryItem) {
       setHistoryLoading(true);
       const query = selectedHistoryItem.id
-        ? neonClient.from('purchases').select('*').eq('item_id', selectedHistoryItem.id).order('purchase_date', { ascending: true })
-        : neonClient.from('purchases').select('*').ilike('item_name', selectedHistoryItem.name).order('purchase_date', { ascending: true });
+        ? neonClient.from('purchases').select('*, item_list (name, category, size_unit, size_qty, qr_id)').eq('item_id', selectedHistoryItem.id).order('purchase_date', { ascending: true })
+        : neonClient.from('purchases').select('*, item_list (name, category, size_unit, size_qty, qr_id)').ilike('item_name', selectedHistoryItem.name).order('purchase_date', { ascending: true });
 
       query.then(({ data }) => {
         if (data) {
-          const formatted = data.map(d => ({
-            date: new Date(d.purchase_date).toLocaleDateString('en-GB'),
-            rawDate: d.purchase_date,
-            price: parseFloat(d.unit_price !== undefined && d.unit_price !== null ? d.unit_price : (d.price_per_unit || 0)),
-            source: d.source_name || d.source,
-            receiptId: d.invoice_number || d.receipt_id,
-            quantity: parseFloat(d.quantity || 0),
-            totalAmount: parseFloat(d.total_amount || 0)
-          }));
+          const formatted = data.map(d => {
+            const itemObj = d.item_list || {};
+            const rawSize = itemObj.size_qty !== undefined && itemObj.size_qty !== null ? itemObj.size_qty : selectedHistoryItem.sizeValue;
+            const rawUnit = itemObj.size_unit || selectedHistoryItem.sizeUnit;
+            return {
+              id: d.id,
+              date: new Date(d.purchase_date).toLocaleDateString('en-GB'),
+              rawDate: d.purchase_date,
+              price: parseFloat(d.unit_price !== undefined && d.unit_price !== null ? d.unit_price : (d.price_per_unit || 0)),
+              source: d.source_name || d.source,
+              receiptId: d.invoice_number || d.receipt_id,
+              quantity: parseFloat(d.quantity || 0),
+              totalAmount: parseFloat(d.total_amount || 0),
+              sizeValue: rawSize !== undefined && rawSize !== null ? String(rawSize) : '',
+              sizeUnit: normalizeUnit(rawUnit)
+            };
+          });
           setHistoryData(formatted);
         } else {
           setHistoryData([]);
@@ -84,6 +93,25 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [editingItem, selectedHistoryItem]);
 
+  const handleHistoryRowClick = (h) => {
+    if (!onReceiptClick) return;
+    setSelectedHistoryItem(null);
+    onReceiptClick({
+      id: h.id,
+      receiptId: h.receiptId,
+      rawDate: h.rawDate,
+      date: h.rawDate || h.date,
+      source: h.source,
+      totalAmount: h.totalAmount,
+      price: h.price,
+      quantity: h.quantity,
+      item_name: selectedHistoryItem?.name,
+      category: selectedHistoryItem?.category,
+      size_value: h.sizeValue || selectedHistoryItem?.sizeValue,
+      size_unit: h.sizeUnit || selectedHistoryItem?.sizeUnit
+    });
+  };
+
   const normalizeUnit = (u) => {
     if (!u) return '';
     const s = String(u).trim();
@@ -94,6 +122,51 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
     if (lower === 'ml') return 'ml';
     if (lower.startsWith('unit') || lower.startsWith('pc') || lower.startsWith('piece')) return 'Pc.';
     return s;
+  };
+
+  const formatQuantityDisplay = (qty, sizeVal, sizeU) => {
+    const rawQty = parseFloat(qty || 0);
+    const formattedQty = isNaN(rawQty) ? '0' : (rawQty % 1 === 0 ? String(Math.round(rawQty)) : String(rawQty));
+    const cleanUnit = (sizeU || '').trim();
+    const cleanSize = sizeVal !== undefined && sizeVal !== null ? String(sizeVal).trim() : '';
+
+    if (cleanSize && cleanUnit) {
+      const lower = cleanUnit.toLowerCase();
+      if ((lower.startsWith('pc') || lower.startsWith('unit')) && cleanSize === '1') {
+        return `${formattedQty} ${cleanUnit}`;
+      }
+      const isCompactUnit = /^(g|kg|l|ml)$/i.test(cleanUnit);
+      const sizeStr = isCompactUnit ? `${cleanSize}${cleanUnit}` : `${cleanSize} ${cleanUnit}`;
+      return `${formattedQty} × ${sizeStr}`;
+    }
+
+    if (cleanSize) {
+      return `${formattedQty} × ${cleanSize}`;
+    }
+
+    if (cleanUnit) {
+      return `${formattedQty} ${cleanUnit}`;
+    }
+
+    return `${formattedQty} unit`;
+  };
+
+  const formatRateUnit = (sizeVal, sizeU) => {
+    const cleanUnit = (sizeU || '').trim();
+    const cleanSize = sizeVal !== undefined && sizeVal !== null ? String(sizeVal).trim() : '';
+
+    if (cleanSize && cleanUnit) {
+      const lower = cleanUnit.toLowerCase();
+      if ((lower.startsWith('pc') || lower.startsWith('unit')) && cleanSize === '1') {
+        return cleanUnit;
+      }
+      const isCompactUnit = /^(g|kg|l|ml)$/i.test(cleanUnit);
+      return isCompactUnit ? `${cleanSize}${cleanUnit}` : `${cleanSize} ${cleanUnit}`;
+    }
+
+    if (cleanSize) return cleanSize;
+    if (cleanUnit) return cleanUnit;
+    return 'unit';
   };
 
   // Combine items from savedItems and purchases for uniform search display
@@ -126,13 +199,23 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
         name: p.item_name,
         category: p.category || 'General',
         sizeValue: p.size_value !== undefined && p.size_value !== null ? String(p.size_value) : '',
-        sizeUnit: p.size_unit || '',
+        sizeUnit: normalizeUnit(p.size_unit),
         qrId: p.qr_id || '',
         purchasesCount: 0,
         latestPrice: null,
         latestDate: null,
         sources: new Set()
       };
+    } else {
+      if (!combinedItemsMap[key].sizeValue && (p.size_value !== undefined && p.size_value !== null && p.size_value !== '')) {
+        combinedItemsMap[key].sizeValue = String(p.size_value);
+      }
+      if (!combinedItemsMap[key].sizeUnit && p.size_unit) {
+        combinedItemsMap[key].sizeUnit = normalizeUnit(p.size_unit);
+      }
+      if (!combinedItemsMap[key].id && p.item_id) {
+        combinedItemsMap[key].id = p.item_id;
+      }
     }
 
     combinedItemsMap[key].purchasesCount += 1;
@@ -355,7 +438,7 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                   <div className="invoice-total-block">
                     <div className="invoice-total-label">Total Amount</div>
                     <div className="invoice-total-val">
-                      ₹{r.total.toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                      ₹{formatCurrency(r.total)}
                     </div>
                   </div>
                   <ChevronRight size={18} className="invoice-chevron" />
@@ -417,7 +500,7 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                     <span>{item.name}</span>
                     {item.sizeValue && item.sizeUnit && (
                       <span style={{ fontSize: '0.8rem', padding: '2px 8px', background: 'color-mix(in srgb, var(--primary) 15%, transparent)', color: 'var(--secondary)', borderRadius: '12px', fontWeight: 'bold' }}>
-                        {item.sizeValue} {item.sizeUnit}
+                        {/^(g|kg|l|ml)$/i.test(item.sizeUnit) ? `${item.sizeValue}${item.sizeUnit}` : `${item.sizeValue} ${item.sizeUnit}`}
                       </span>
                     )}
                   </div>
@@ -442,7 +525,7 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                   {item.latestPrice !== null && (
                     <div>
                       <div style={{ fontWeight: 'bold', fontSize: '1.1rem', color: 'var(--secondary)' }}>
-                        ₹{parseFloat(item.latestPrice).toFixed(1)}
+                        ₹{formatCurrency(item.latestPrice)}
                       </div>
                       <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: '2px' }}>
                         {item.purchasesCount} {item.purchasesCount === 1 ? 'purchase' : 'purchases'}
@@ -576,7 +659,7 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                 </h3>
                 <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '3px' }}>
                   Category: <strong>{selectedHistoryItem.category || 'General'}</strong>
-                  {selectedHistoryItem.sizeValue && selectedHistoryItem.sizeUnit && ` • ${selectedHistoryItem.sizeValue} ${selectedHistoryItem.sizeUnit}`}
+                  {selectedHistoryItem.sizeValue && selectedHistoryItem.sizeUnit && ` • ${/^(g|kg|l|ml)$/i.test(selectedHistoryItem.sizeUnit) ? `${selectedHistoryItem.sizeValue}${selectedHistoryItem.sizeUnit}` : `${selectedHistoryItem.sizeValue} ${selectedHistoryItem.sizeUnit}`}`}
                   {selectedHistoryItem.qrId && ` • Barcode: ${selectedHistoryItem.qrId}`}
                 </div>
               </div>
@@ -604,7 +687,7 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                           <Tooltip
                             contentStyle={{ backgroundColor: 'var(--bg-color)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-main)' }}
                             itemStyle={{ color: 'var(--primary)' }}
-                            formatter={(value, name, props) => [`₹${parseFloat(value || 0).toFixed(1)}`, `Source: ${props.payload.source || 'General'}`]}
+                            formatter={(value, name, props) => [`₹${formatCurrency(value)}`, `Source: ${props.payload.source || 'General'}`]}
                           />
                           <Line type="monotone" dataKey="price" stroke="var(--primary)" strokeWidth={3} activeDot={{ r: 8 }} />
                         </LineChart>
@@ -616,35 +699,74 @@ export default function Dashboard({ stats, purchases, onPurchaseClick, onEditRec
                 </div>
 
                 {/* Purchase Log Table */}
-                <h4 style={{ color: 'var(--text-main)', marginBottom: '0.75rem' }}>Purchase History Log</h4>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '8px' }}>
+                  <h4 style={{ color: 'var(--text-main)', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span>Purchase History Log</span>
+                    <span style={{ fontSize: '0.75rem', padding: '2px 8px', borderRadius: '12px', background: 'rgba(255,255,255,0.08)', color: 'var(--text-muted)' }}>
+                      {historyData.length} {historyData.length === 1 ? 'entry' : 'entries'}
+                    </span>
+                  </h4>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--primary)', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: '500' }}>
+                    <ReceiptText size={14} /> Click entry to view invoice
+                  </span>
+                </div>
                 <div className="purchase-list">
-                  {historyData.slice().reverse().map((h, idx) => (
-                    <div key={idx} className="flex-between" style={{ padding: '0.75rem 0', borderBottom: '1px solid var(--border-color)' }}>
-                      <div>
-                        <div style={{ fontWeight: 'bold', fontSize: '0.95rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <Calendar size={14} style={{ color: 'var(--text-muted)' }} /> {h.date}
+                  {historyData.slice().reverse().map((h, idx) => {
+                    const rowSizeVal = h.sizeValue || selectedHistoryItem.sizeValue;
+                    const rowSizeUnit = h.sizeUnit || selectedHistoryItem.sizeUnit;
+
+                    return (
+                      <div
+                        key={h.id || idx}
+                        className="receipt-item invoice-card-row"
+                        style={{
+                          cursor: 'pointer',
+                          padding: '0.85rem 1rem',
+                          marginBottom: '0.65rem',
+                          transition: 'all 0.2s ease'
+                        }}
+                        onClick={() => handleHistoryRowClick(h)}
+                        title="Click to view full invoice"
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: 0 }}>
+                          <div>
+                            <div style={{ fontWeight: 'bold', fontSize: '0.98rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                <Calendar size={14} style={{ color: 'var(--text-muted)' }} /> {h.date}
+                              </span>
+                              {h.receiptId && (
+                                <span style={{ fontSize: '0.75rem', padding: '2px 8px', background: 'var(--primary-badge-bg)', color: 'var(--primary)', borderRadius: '6px', fontWeight: 'bold' }}>
+                                  #{h.receiptId}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: '4px' }}>
+                              <MapPin size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> {h.source || 'General'}
+                            </div>
+                          </div>
                         </div>
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: '3px' }}>
-                          <MapPin size={12} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> {h.source || 'General'}
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexShrink: 0 }}>
+                          <div style={{ textAlign: 'right' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'flex-end' }}>
+                              <span style={{ color: 'var(--secondary)', fontWeight: 'bold', fontSize: '0.95rem' }}>
+                                {formatQuantityDisplay(h.quantity, rowSizeVal, rowSizeUnit)}
+                              </span>
+                              <span style={{ fontWeight: '800', color: 'var(--text-main)', fontSize: '1.05rem' }}>
+                                {parseFloat(h.totalAmount || 0) > 0 ? `₹${formatCurrency(h.totalAmount)}` : '—'}
+                              </span>
+                            </div>
+                            <div style={{ color: 'var(--text-muted)', fontSize: '0.76rem', marginTop: '3px' }}>
+                              {parseFloat(h.price || 0) > 0 ? `₹${formatCurrency(h.price)} / ${formatRateUnit(rowSizeVal, rowSizeUnit)}` : '—'}
+                            </div>
+                          </div>
+                          <ChevronRight size={18} className="invoice-chevron" style={{ color: 'var(--primary)' }} />
                         </div>
                       </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <span style={{ color: 'var(--secondary)', fontWeight: 'bold' }}>
-                            {h.quantity} {selectedHistoryItem.sizeUnit || 'unit'}
-                          </span>
-                          <span style={{ fontWeight: 'bold', color: 'var(--text-main)' }}>
-                            {parseFloat(h.totalAmount || 0) > 0 ? `₹${parseFloat(h.totalAmount).toFixed(1)}` : '—'}
-                          </span>
-                        </div>
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: '2px' }}>
-                          {parseFloat(h.price || 0) > 0 ? `₹${parseFloat(h.price).toFixed(1)} / ${selectedHistoryItem.sizeUnit || 'unit'}` : '—'}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {historyData.length === 0 && (
-                    <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No history entries.</p>
+                    <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '1rem' }}>No history entries recorded yet.</p>
                   )}
                 </div>
               </>
